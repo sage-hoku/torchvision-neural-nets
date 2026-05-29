@@ -1,32 +1,34 @@
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, ConcatDataset, random_split
 from torchvision import datasets
 from torchvision.transforms import v2
-import nn_util as util
 import pandas as pd
 import matplotlib.pyplot as plt
 
-training_data = datasets.FashionMNIST(
+
+cifar10_train_data = datasets.CIFAR10(
     root="data",
-    train=True,
     download=True,
-    transform=v2.Compose([v2.ToImage(), v2.ToDtype(torch.float32, scale=True)])
+    train=True,
+    transform=v2.Compose([v2.ToImage(), v2.ToDtype(torch.float32, scale=True), v2.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])])
+)
+cifar10_test_data = datasets.CIFAR10(
+    root="data",
+    download=True,
+    train=False,
+    transform=v2.Compose([v2.ToImage(), v2.ToDtype(torch.float32, scale=True), v2.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])])
 )
 
-test_data = datasets.FashionMNIST(
-    root="data",
-    train=False,
-    download=True,
-    transform=v2.Compose([v2.ToImage(), v2.ToDtype(torch.float32, scale=True)])
-)
+
+training_data, test_data = random_split(ConcatDataset([cifar10_train_data, cifar10_test_data]), [0.8, 0.2])
 
 class NeuralNetwork(nn.Module):
     def __init__(self, verbose=False):
         super().__init__()
         self.flatten = nn.Flatten()
         self.linear_relu_stack = nn.Sequential(
-            nn.Linear(28*28, 512),
+            nn.Linear(32*32*3, 512),
             nn.ReLU(),
             nn.Linear(512, 512),
             nn.ReLU(),
@@ -38,69 +40,69 @@ class NeuralNetwork(nn.Module):
         x = self.flatten(x)
         logits = self.linear_relu_stack(x)
         return logits
-
-class NeuralNetworkPlot():
-    def __init__(self):
-        self.df = pd.DataFrame(columns=['Epoch', 'Loss', 'Accuracy'])
+#region plot
+# class NeuralNetworkPlot():
+#     def __init__(self):
+#         self.df = pd.DataFrame(columns=['Epoch', 'Loss', 'Accuracy'])
     
-    def append(self, epoch, loss, accuracy):
-        self.df.loc[len(self.df)] = [epoch, loss, accuracy]
+#     def append(self, epoch, loss, accuracy):
+#         self.df.loc[len(self.df)] = [epoch, loss, accuracy]
     
-    def plot(self):
-        plt.figure(figsize=(10, 5))
+#     def plot(self):
+#         plt.figure(figsize=(10, 5))
 
-        plt.subplot(1, 2, 1)
-        plt.plot(self.df['Epoch'], self.df['Accuracy'])
-        plt.scatter(self.df['Epoch'], self.df['Accuracy'])
-        plt.legend(['Accuracy'])
-        plt.xlabel('Epoch')
-        plt.title('Training Accuracy over Epochs')
-        plt.grid()
-        plt.ylim((0, 100))
-        plt.xlim((0, 11))
+#         plt.subplot(1, 2, 1)
+#         plt.plot(self.df['Epoch'], self.df['Accuracy'])
+#         plt.scatter(self.df['Epoch'], self.df['Accuracy'])
+#         plt.legend(['Accuracy'])
+#         plt.xlabel('Epoch')
+#         plt.title('Training Accuracy over Epochs')
+#         plt.grid()
+#         plt.ylim((0, 100))
+#         plt.xlim((0, 11))
         
-        plt.tight_layout()
-        plt.show()
+#         plt.tight_layout()
+#         plt.show()
     
 
-def get_labels(training=False):
-    class_names = ['T-shirt/top', 'Trouser', 'Pullover', 'Dress', 'Coat',
-               'Sandal', 'Shirt', 'Sneaker', 'Bag', 'Ankle boot']
+# def get_labels(training=False):
+#     class_names = cifar10_data.classes
     
-    fig, axes = plt.subplots(2, 8, figsize=(16, 5))
-    if not training:
-        # Grab one batch
-        images, labels = next(iter(DataLoader(test_data, batch_size=64)))
-        model = load_model()
-        # Get predictions
-        model.eval()
-        with torch.no_grad():
-            outputs = model(images)
-            predicted = outputs.argmax(dim=1)
+#     fig, axes = plt.subplots(2, 8, figsize=(16, 5))
+#     if not training:
+#         # Grab one batch
+#         images, labels = next(iter(DataLoader(test_data, batch_size=64)))
+#         model = load_model()
+#         # Get predictions
+#         model.eval()
+#         with torch.no_grad():
+#             outputs = model(images)
+#             predicted = outputs.argmax(dim=1)
 
-        # Plot
-        for i, ax in enumerate(axes.flat):
-            img = images[i].squeeze().numpy() * 0.5 + 0.5  # unnormalize
-            ax.imshow(img, cmap='gray')
-            true = class_names[labels[i]]
-            pred = class_names[predicted[i]]
-            ax.set_title(pred, color='green' if pred == true else 'red', fontsize=9)
-            ax.axis('off')
+#         # Plot
+#         for i, ax in enumerate(axes.flat):
+#             img = images[i].squeeze().numpy() * 0.5 + 0.5  # unnormalize
+#             ax.imshow(img, cmap='gray')
+#             true = class_names[labels[i]]
+#             pred = class_names[predicted[i]]
+#             ax.set_title(pred, color='green' if pred == true else 'red', fontsize=9)
+#             ax.axis('off')
 
-        plt.suptitle('Model Predictions\n(Green = correct, Red = incorrect)', fontsize=12)
+#         plt.suptitle('Model Predictions\n(Green = correct, Red = incorrect)', fontsize=12)
         
-    else:
-        images, labels = next(iter(DataLoader(training_data, batch_size=64)))
-        for i, ax in enumerate(axes.flat):
-            img = images[i].squeeze().numpy() * 0.5 + 0.5  # unnormalize
-            ax.imshow(img, cmap='gray')
-            true = class_names[labels[i]]
-            ax.set_title(true, color='black', fontsize=9)
-            ax.axis('off')
+#     else:
+#         images, labels = next(iter(DataLoader(training_data, batch_size=64)))
+#         for i, ax in enumerate(axes.flat):
+#             img = images[i].squeeze().numpy() * 0.5 + 0.5  # unnormalize
+#             ax.imshow(img, cmap='gray')
+#             true = class_names[labels[i]]
+#             ax.set_title(true, color='black', fontsize=9)
+#             ax.axis('off')
 
-        plt.suptitle('Ground Truth Labels', fontsize=12)
-    plt.tight_layout()
-    plt.show()
+#         plt.suptitle('Ground Truth Labels', fontsize=12)
+#     plt.tight_layout()
+#     plt.show()
+#endregion
 
 def train_loop(dataloader, model, loss_fn, optimizer):
     size = len(dataloader.dataset)
@@ -118,8 +120,7 @@ def train_loop(dataloader, model, loss_fn, optimizer):
         optimizer.zero_grad()
 
         if batch % 100 == 0:
-            loss, current = loss.item(), batch * batch_size + len(X)
-            #print(f"loss: {loss:>7f}  [{current:>5d}/{size:>5d}]")
+            loss, current = loss.item(), batch * 64 + len(X)
 
 
 def test_loop(dataloader, model, loss_fn):
@@ -141,7 +142,6 @@ def test_loop(dataloader, model, loss_fn):
     test_loss /= num_batches
     correct /= size
     return (test_loss, correct)
-    #print(f"Test Error: \n Accuracy: {(100*correct):>0.1f}%, Avg loss: {test_loss:>8f} \n")
     
 def load_model():
     model = NeuralNetwork()
@@ -150,15 +150,6 @@ def load_model():
     return model
 
 def main():
-    # if len(*args) != 3:
-    #     print("Usage: python NeuralNetwork.py <learning_rate> <batch_size> <epochs>")
-    #     exit(-1)
-    # else:
-    #     learning_rate = float(*args[1])
-    #     batch_size = int(*args[2])
-    #     epochs = int(*args[3])
-    
-    batch_size = 64
     train_dataloader = DataLoader(training_data, batch_size=64)
     test_dataloader = DataLoader(test_data, batch_size=64)
     print(f"Size of training data: {len(training_data)}")
@@ -166,7 +157,7 @@ def main():
     
     model = NeuralNetwork(verbose=True)
     
-    nnp = NeuralNetworkPlot()
+    # nnp = NeuralNetworkPlot()
     learning_rate = 1e-3
     # Initialize the loss function
     loss_fn = nn.CrossEntropyLoss()
@@ -176,10 +167,10 @@ def main():
     for t in range(epochs):
         train_loop(train_dataloader, model, loss_fn, optimizer)
         test_statistics = test_loop(test_dataloader, model, loss_fn)
-        nnp.append(t+1, test_statistics[0], 100*test_statistics[1])
+        # nnp.append(t+1, test_statistics[0], 100*test_statistics[1])
         print(f"Epoch {t+1}, Loss: {test_statistics[0]:>8f}, Accuracy: {100*test_statistics[1]:>0.1f}%")
     
-    nnp.plot()
+    # nnp.plot()
     
     # Save the model's weights
     print ("Saving model weights...")
@@ -188,5 +179,4 @@ def main():
     print("Done!")
     
 if __name__ == '__main__':
-    get_labels(False)
-    get_labels(True)
+    main()
