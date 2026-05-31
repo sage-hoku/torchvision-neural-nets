@@ -28,11 +28,14 @@ class NeuralNetwork(nn.Module):
         super().__init__()
         self.flatten = nn.Flatten()
         self.linear_relu_stack = nn.Sequential(
-            nn.Linear(32*32*3, 512),
+            nn.Linear(32*32*3, 128),
             nn.ReLU(),
-            nn.Linear(512, 512),
+            nn.Dropout(0.3),
+            nn.Linear(128, 64),
             nn.ReLU(),
-            nn.Linear(512, 10),
+            nn.Dropout(0.3),
+            nn.Linear(64, 10),
+            nn.Dropout(0.3),
         )
         print(self if verbose else None)
 
@@ -40,69 +43,71 @@ class NeuralNetwork(nn.Module):
         x = self.flatten(x)
         logits = self.linear_relu_stack(x)
         return logits
-#region plot
-# class NeuralNetworkPlot():
-#     def __init__(self):
-#         self.df = pd.DataFrame(columns=['Epoch', 'Loss', 'Accuracy'])
-    
-#     def append(self, epoch, loss, accuracy):
-#         self.df.loc[len(self.df)] = [epoch, loss, accuracy]
-    
-#     def plot(self):
-#         plt.figure(figsize=(10, 5))
 
-#         plt.subplot(1, 2, 1)
-#         plt.plot(self.df['Epoch'], self.df['Accuracy'])
-#         plt.scatter(self.df['Epoch'], self.df['Accuracy'])
-#         plt.legend(['Accuracy'])
-#         plt.xlabel('Epoch')
-#         plt.title('Training Accuracy over Epochs')
-#         plt.grid()
-#         plt.ylim((0, 100))
-#         plt.xlim((0, 11))
+class NeuralNetworkPlot():
+    def __init__(self):
+        self.df = pd.DataFrame(columns=['Epoch', 'Loss', 'Accuracy'])
+    
+    def append(self, epoch, loss, accuracy):
+        self.df.loc[len(self.df)] = [epoch, loss, accuracy]
+    
+    def plot(self):
+        plt.figure(figsize=(10, 5))
+
+        plt.subplot(1, 2, 1)
+        plt.plot(self.df['Epoch'], self.df['Accuracy'])
+        plt.scatter(self.df['Epoch'], self.df['Accuracy'])
+        plt.legend(['Accuracy'])
+        plt.xlabel('Epoch')
+        plt.title('Training Accuracy over Epochs')
+        plt.grid()
+        plt.ylim((0, 100))
+        plt.xlim((0, 11))
         
-#         plt.tight_layout()
-#         plt.show()
+        plt.tight_layout()
+        plt.show()
     
 
-# def get_labels(training=False):
-#     class_names = cifar10_data.classes
-    
-#     fig, axes = plt.subplots(2, 8, figsize=(16, 5))
-#     if not training:
-#         # Grab one batch
-#         images, labels = next(iter(DataLoader(test_data, batch_size=64)))
-#         model = load_model()
-#         # Get predictions
-#         model.eval()
-#         with torch.no_grad():
-#             outputs = model(images)
-#             predicted = outputs.argmax(dim=1)
+def get_labels(training=False):
+    class_names = datasets.CIFAR10(root="data").classes
+    fig, axes = plt.subplots(2, 8, figsize=(16, 5))
 
-#         # Plot
-#         for i, ax in enumerate(axes.flat):
-#             img = images[i].squeeze().numpy() * 0.5 + 0.5  # unnormalize
-#             ax.imshow(img, cmap='gray')
-#             true = class_names[labels[i]]
-#             pred = class_names[predicted[i]]
-#             ax.set_title(pred, color='green' if pred == true else 'red', fontsize=9)
-#             ax.axis('off')
+    def show_image(ax, img, title, color='black'):
+        # CIFAR-10 tensors are (3, H, W) → transpose to (H, W, 3) for imshow
+        img = img.permute(1, 2, 0)
+        # Unnormalize if you applied transforms (e.g. mean=0.5, std=0.5)
+        img = img * 0.5 + 0.5
+        img = img.clamp(0, 1)
+        ax.imshow(img.numpy())
+        ax.set_title(title, color=color, fontsize=9)
+        ax.axis('off')
 
-#         plt.suptitle('Model Predictions\n(Green = correct, Red = incorrect)', fontsize=12)
-        
-#     else:
-#         images, labels = next(iter(DataLoader(training_data, batch_size=64)))
-#         for i, ax in enumerate(axes.flat):
-#             img = images[i].squeeze().numpy() * 0.5 + 0.5  # unnormalize
-#             ax.imshow(img, cmap='gray')
-#             true = class_names[labels[i]]
-#             ax.set_title(true, color='black', fontsize=9)
-#             ax.axis('off')
+    if not training:
+        images, labels = next(iter(DataLoader(test_data, batch_size=64)))
+        model = load_model()
+        model.eval()
+        with torch.no_grad():
+            outputs = model(images)
+            predicted = outputs.argmax(dim=1)
 
-#         plt.suptitle('Ground Truth Labels', fontsize=12)
-#     plt.tight_layout()
-#     plt.show()
-#endregion
+        for i, ax in enumerate(axes.flat):
+            true = class_names[labels[i]]
+            pred = class_names[predicted[i]]
+            show_image(ax, images[i], pred, color='green' if pred == true else 'red')
+
+        plt.suptitle('Model Predictions\n(Green = correct, Red = incorrect)', fontsize=12)
+
+    else:
+        images, labels = next(iter(DataLoader(training_data, batch_size=64)))
+
+        for i, ax in enumerate(axes.flat):
+            true = class_names[labels[i]]
+            show_image(ax, images[i], true, color='black')
+
+        plt.suptitle('Ground Truth Labels', fontsize=12)
+
+    plt.tight_layout()
+    plt.show()
 
 def train_loop(dataloader, model, loss_fn, optimizer):
     size = len(dataloader.dataset)
@@ -157,7 +162,7 @@ def main():
     
     model = NeuralNetwork(verbose=True)
     
-    # nnp = NeuralNetworkPlot()
+    nnp = NeuralNetworkPlot()
     learning_rate = 1e-3
     # Initialize the loss function
     loss_fn = nn.CrossEntropyLoss()
@@ -167,10 +172,10 @@ def main():
     for t in range(epochs):
         train_loop(train_dataloader, model, loss_fn, optimizer)
         test_statistics = test_loop(test_dataloader, model, loss_fn)
-        # nnp.append(t+1, test_statistics[0], 100*test_statistics[1])
+        nnp.append(t+1, test_statistics[0], 100*test_statistics[1])
         print(f"Epoch {t+1}, Loss: {test_statistics[0]:>8f}, Accuracy: {100*test_statistics[1]:>0.1f}%")
     
-    # nnp.plot()
+    nnp.plot()
     
     # Save the model's weights
     print ("Saving model weights...")
@@ -180,3 +185,6 @@ def main():
     
 if __name__ == '__main__':
     main()
+    get_labels(False)
+    get_labels(True)
+    
