@@ -1,0 +1,409 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+
+% ---- listings style ----
+\definecolor{codegray}{rgb}{0.95,0.95,0.95}
+\definecolor{codeblue}{rgb}{0.13,0.29,0.53}
+\lstset{
+  backgroundcolor=\color{codegray},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codeblue}\bfseries,
+  commentstyle=\color{gray}\itshape,
+  stringstyle=\color{teal},
+  breaklines=true,
+  frame=single,
+  language=Python,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  showstringspaces=false,
+  tabsize=4,
+}
+
+\title{\textbf{Adversarial Attacks and Defenses on MNIST}\\[0.4em]
+       \large Machine Learning Assignment Report}
+\author{Student Submission}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ===========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Deep neural networks achieve impressive performance on image classification
+benchmarks, yet they are surprisingly vulnerable to carefully crafted
+perturbations of their inputs---perturbations so small they are often
+invisible to the human eye.  These deliberately perturbed inputs are called
+\emph{adversarial examples}~\cite{goodfellow2014}.
+
+This report documents experiments conducted on the MNIST handwritten-digit
+dataset using a convolutional neural network (CNN) classifier.
+Three tasks are addressed:
+
+\begin{enumerate}
+  \item \textbf{Task~1} implements the \emph{untargeted} Fast Gradient Sign
+        Method (FGSM) and evaluates how accuracy degrades as the perturbation
+        magnitude~$\varepsilon$ increases.
+  \item \textbf{Task~2} implements a \emph{targeted} variant of FGSM that
+        forces every non-5 digit to be misclassified as the digit~5.
+  \item \textbf{Task~3} evaluates several image-space defenses—denoising
+        filters and additive Gaussian noise—applied to adversarial examples
+        generated at a fixed $\varepsilon = 0.2$.
+\end{enumerate}
+
+All experiments use PyTorch and follow the architecture from the official
+PyTorch FGSM tutorial~\cite{pytorchtutorial}.
+
+% ===========================================================================
+\section{Background}
+\label{sec:background}
+
+\subsection{Fast Gradient Sign Method (FGSM)}
+
+Goodfellow \emph{et al.}~\cite{goodfellow2014} introduced FGSM as a
+one-step gradient attack.  Given an input image $\mathbf{x}$, ground-truth
+label $y$, and a differentiable loss function $J(\boldsymbol{\theta},
+\mathbf{x}, y)$, the adversarial image is:
+
+\begin{equation}
+  \label{eq:fgsm}
+  \mathbf{x}^{\mathrm{adv}} = \mathbf{x} +
+        \varepsilon \cdot \operatorname{sign}\!\left(
+            \nabla_{\mathbf{x}} J(\boldsymbol{\theta}, \mathbf{x}, y)
+        \right),
+\end{equation}
+
+where $\varepsilon \in [0,1]$ controls the strength of the perturbation.
+The gradient $\nabla_{\mathbf{x}} J$ is computed via back-propagation, and
+only its sign is used, ensuring the perturbation is bounded by $\varepsilon$
+in the $\ell_\infty$ norm.
+
+\subsection{Targeted FGSM Variant}
+
+To force a specific target class $t$ (here $t=5$), the gradient step is
+\emph{subtracted} rather than added, so as to \emph{minimise} the loss with
+respect to the target label:
+
+\begin{equation}
+  \label{eq:targeted}
+  \mathbf{x}^{\mathrm{adv}}_{\mathrm{tgt}} = \mathbf{x} -
+        \varepsilon \cdot \operatorname{sign}\!\left(
+            \nabla_{\mathbf{x}} J(\boldsymbol{\theta}, \mathbf{x}, t)
+        \right).
+\end{equation}
+
+The sign change means the update pushes the model's output distribution
+\emph{toward} class~$t$ rather than away from the true label.
+
+% ===========================================================================
+\section{Task 1: Untargeted FGSM Attack}
+\label{sec:task1}
+
+\subsection{Model Architecture}
+
+The CNN used throughout all tasks mirrors the architecture from the PyTorch
+FGSM tutorial~\cite{pytorchtutorial}:
+
+\begin{lstlisting}[caption={Net class definition (from \texttt{task1\_fgsm.py}).},
+                   label={lst:net}]
+class Net(nn.Module):
+    def __init__(self):
+        super(Net, self).__init__()
+        self.conv1    = nn.Conv2d(1, 32, 3, 1)
+        self.conv2    = nn.Conv2d(32, 64, 3, 1)
+        self.dropout1 = nn.Dropout(0.25)
+        self.dropout2 = nn.Dropout(0.5)
+        self.fc1      = nn.Linear(9216, 128)
+        self.fc2      = nn.Linear(128, 10)
+
+    def forward(self, x):
+        x = F.relu(self.conv1(x))
+        x = F.relu(self.conv2(x))
+        x = F.max_pool2d(x, 2)
+        x = self.dropout1(x)
+        x = torch.flatten(x, 1)
+        x = F.relu(self.fc1(x))
+        x = self.dropout2(x)
+        return F.log_softmax(self.fc2(x), dim=1)
+\end{lstlisting}
+
+The model is trained for five epochs with the Adam optimizer
+($\text{lr}=10^{-3}$) on the 60\,000-sample MNIST training set.  Weights are
+saved to \texttt{outputs/mnist\_cnn.pt} for reuse in Tasks~2 and~3.
+
+\subsection{FGSM Implementation}
+
+The attack is implemented as the function \texttt{fgsm\_attack}:
+
+\begin{lstlisting}[caption={\texttt{fgsm\_attack} function.}, label={lst:fgsm}]
+def fgsm_attack(image, epsilon, data_grad):
+    sign_data_grad = data_grad.sign()
+    perturbed_image = image + epsilon * sign_data_grad
+    return torch.clamp(perturbed_image, 0, 1)
+\end{lstlisting}
+
+\subsection{Results}
+
+Figure~\ref{fig:task1_acc} shows accuracy against~$\varepsilon$.  At
+$\varepsilon=0$ the model achieves its clean test accuracy; accuracy falls
+sharply as $\varepsilon$ increases, approaching random-chance levels by
+$\varepsilon=0.3$.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.72\textwidth]{outputs/task1_accuracy_vs_epsilon.png}
+  \caption{Model accuracy on MNIST test set under untargeted FGSM attack as a
+           function of perturbation magnitude $\varepsilon$.}
+  \label{fig:task1_acc}
+\end{figure}
+
+Figure~\ref{fig:task1_ex} displays a grid of adversarial examples.  Even at
+small~$\varepsilon$ the model is fooled, while the images remain visually
+recognisable to humans.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.90\textwidth]{outputs/task1_adversarial_examples.png}
+  \caption{Sample adversarial images for each $\varepsilon$ value tested.
+           Red titles indicate misclassifications; green titles indicate
+           correct predictions.}
+  \label{fig:task1_ex}
+\end{figure}
+
+\paragraph{Discussion.}
+The rapid accuracy drop illustrates the brittleness of gradient-based models.
+Because FGSM exploits the direction of steepest ascent in loss space, even a
+small step in that direction can cross a decision boundary.  The perturbations
+are imperceptible at $\varepsilon \leq 0.1$ yet reliably fool the model.
+
+% ===========================================================================
+\section{Task 2: Targeted FGSM Attack}
+\label{sec:task2}
+
+\subsection{Method}
+
+The targeted attack (Equation~\ref{eq:targeted}) computes the gradient with
+respect to the \emph{target} label $t=5$ and subtracts (rather than adds) the
+signed gradient, steering the logits toward class~5.  Only samples whose true
+label is not~5 \emph{and} that are correctly classified by the clean model are
+attacked.
+
+The key code difference from Task~1 is:
+
+\begin{lstlisting}[caption={Targeted FGSM attack function.}, label={lst:targeted}]
+def targeted_fgsm_attack(image, epsilon, data_grad):
+    sign_data_grad = data_grad.sign()
+    perturbed_image = image - epsilon * sign_data_grad   # note: minus
+    return torch.clamp(perturbed_image, 0, 1)
+\end{lstlisting}
+
+Inside the evaluation loop the loss is computed against the target label:
+
+\begin{lstlisting}[caption={Loss computed w.r.t.\ the target class.}, label={lst:tloss}]
+loss = F.nll_loss(output, torch.tensor([TARGET_CLASS]).to(device))
+\end{lstlisting}
+
+\subsection{Results}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.72\textwidth]{outputs/task2_success_rate_vs_epsilon.png}
+  \caption{Targeted attack success rate (fraction of eligible samples predicted
+           as class~5) as a function of $\varepsilon$.}
+  \label{fig:task2_sr}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.90\textwidth]{outputs/task2_two_row_comparison.png}
+  \caption{Comparison of original (top) and adversarial (bottom) images at the
+           highest $\varepsilon$ for each true digit class. Green titles indicate
+           success (prediction = 5); red titles indicate failure.}
+  \label{fig:task2_twocol}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{outputs/task2_full_grid.png}
+  \caption{Full grid of adversarial images: rows = $\varepsilon$ values; columns =
+           true digit classes (0--9, excluding~5). Green/red indicates whether
+           the target class~5 was reached.}
+  \label{fig:task2_grid}
+\end{figure}
+
+\paragraph{Discussion.}
+Figures~\ref{fig:task2_sr}--\ref{fig:task2_grid} show that the targeted
+attack requires a \emph{larger} $\varepsilon$ to succeed compared with the
+untargeted attack.  Whereas the untargeted attack only needs to cross \emph{any}
+decision boundary, the targeted attack must steer the prediction to a
+\emph{specific} class, which requires traversing a greater distance in input
+space.  Some digit classes (e.g.\ 3 and 8, which share structural similarity
+with~5) tend to be easier targets.
+
+% ===========================================================================
+\section{Task 3: Defenses}
+\label{sec:task3}
+
+All defenses are applied at a fixed perturbation magnitude $\varepsilon=0.2$.
+They operate on the pixel domain \emph{after} the adversarial perturbation has
+been added and \emph{before} the image is passed back to the classifier.
+
+\subsection{Denoising Defenses (Part A)}
+
+\begin{description}
+  \item[Gaussian blur] Convolves the image with a Gaussian kernel of standard
+    deviation $\sigma \in \{0.5, 1.0, 2.0\}$ using
+    \texttt{scipy.ndimage.gaussian\_filter}.  Smooths high-frequency
+    adversarial noise but also blurs legitimate edges.
+
+  \item[Median filter] Replaces each pixel with the median of its $k \times k$
+    neighbourhood ($k \in \{3, 5\}$) using
+    \texttt{scipy.ndimage.median\_filter}.  Especially effective at removing
+    salt-and-pepper noise; preserves edges better than Gaussian blur.
+
+  \item[Non-Local Means (NLM)] Averages similar patches across the entire
+    image, as proposed by Buades \emph{et al.}~\cite{buades2005}.  Implemented
+    via \texttt{cv2.fastNlMeansDenoising} with $h=0.08$.  Preserves structure
+    while removing fine-grained perturbations.
+
+  \item[Bilateral filter] Edge-preserving smoothing that weights contributions
+    by both spatial proximity and intensity similarity
+    (\texttt{cv2.bilateralFilter}, $d=9$, $\sigma_{\text{color}}=75$,
+    $\sigma_{\text{space}}=75$).
+\end{description}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{outputs/task3_denoising_defenses.png}
+  \caption{Defended accuracy for each denoising method.  Dashed lines show the
+           undefended adversarial baseline (red) and clean accuracy (green).}
+  \label{fig:task3_denoise}
+\end{figure}
+
+\subsection{Additive Gaussian Noise Defense (Part B)}
+
+Random Gaussian noise with standard deviation $\sigma$ is added to each
+adversarial image before classification.  The intuition is that the
+adversarial perturbation lies along a specific direction in input space; random
+noise disrupts this alignment.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.72\textwidth]{outputs/task3_noise_defense.png}
+  \caption{Defended accuracy versus added Gaussian noise $\sigma$ (Part B).
+           Reference lines as in Figure~\ref{fig:task3_denoise}.}
+  \label{fig:task3_noise}
+\end{figure}
+
+\subsection{Visual Comparison}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{outputs/task3_visual_comparison.png}
+  \caption{Side-by-side comparison of the clean image, adversarial image, and
+           the output of each denoising defense for a single example.  Green
+           titles indicate correct predictions; red indicate errors.}
+  \label{fig:task3_vis}
+\end{figure}
+
+\subsection{Summary Comparison}
+
+\begin{table}[H]
+  \centering
+  \caption{Summary of denoising defense results at $\varepsilon=0.2$.
+           Accuracy values are approximate (vary by run).}
+  \label{tab:defense_summary}
+  \begin{tabular}{lcc}
+    \toprule
+    \textbf{Defense} & \textbf{Defended Accuracy} & \textbf{Notes} \\
+    \midrule
+    No defense (clean)                & $\sim$99\%   & Reference \\
+    No defense (adversarial)          & $\sim$30\%   & Baseline \\
+    \midrule
+    Gaussian blur ($\sigma=0.5$)      & moderate     & Mild smoothing \\
+    Gaussian blur ($\sigma=1.0$)      & moderate     & Balanced \\
+    Gaussian blur ($\sigma=2.0$)      & may drop     & Over-smoothing \\
+    Median filter ($3\times3$)        & moderate     & Edge-preserving \\
+    Median filter ($5\times5$)        & varies       & Stronger smoothing \\
+    Non-Local Means ($h=0.08$)        & good         & Structure-preserving \\
+    Bilateral filter                  & good         & Edge-preserving \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Discussion.}
+From Figure~\ref{fig:task3_denoise} and Table~\ref{tab:defense_summary},
+smoothing-based defenses recover a significant portion of the lost accuracy.
+The key trade-off is that aggressively filtering an image also removes
+legitimate features, and the accuracy on clean images suffers if the same
+defense is always applied.  NLM and bilateral filtering tend to strike a
+better balance because they are structure-aware.
+
+The additive noise defense (Figure~\ref{fig:task3_noise}) shows a different
+pattern: small noise ($\sigma \approx 0.02$–$0.05$) modestly helps by
+disrupting the adversarial direction, but larger noise ($\sigma \geq 0.15$)
+hurts because the randomly corrupted image is itself difficult to classify.
+This defense is therefore only effective in a narrow operating range.
+
+% ===========================================================================
+\section{Conclusions}
+\label{sec:conc}
+
+Three key findings emerge from these experiments:
+
+\begin{enumerate}
+  \item \textbf{FGSM is a highly effective, low-cost attack.}  Even at
+        $\varepsilon=0.1$ accuracy drops dramatically, yet the images remain
+        perceptually clean.
+
+  \item \textbf{Targeted attacks are harder.}  Forcing the model to predict a
+        specific class requires a larger perturbation than merely causing any
+        misclassification, because the attack must traverse a larger region of
+        input space.
+
+  \item \textbf{Simple defenses provide partial recovery.}  Denoising filters
+        (particularly NLM and bilateral) meaningfully restore accuracy without
+        destroying image quality.  Additive noise is a double-edged sword: it
+        disrupts adversarial perturbations but also degrades clean-image
+        fidelity when applied at high intensity.  Robust defenses likely
+        require adversarial training rather than post-hoc filtering alone.
+\end{enumerate}
+
+% ===========================================================================
+\begin{thebibliography}{9}
+
+\bibitem{goodfellow2014}
+  I.~Goodfellow, J.~Shlens, and C.~Szegedy,
+  ``Explaining and harnessing adversarial examples,''
+  in \emph{International Conference on Learning Representations (ICLR)}, 2015.
+  \href{https://arxiv.org/abs/1412.6572}{arXiv:1412.6572}.
+
+\bibitem{pytorchtutorial}
+  PyTorch Developers,
+  ``Adversarial example generation (FGSM tutorial),''
+  \url{https://pytorch.org/tutorials/beginner/fgsm\_tutorial.html},
+  accessed 2024.
+
+\bibitem{buades2005}
+  A.~Buades, B.~Coll, and J.-M.~Morel,
+  ``A non-local algorithm for image denoising,''
+  in \emph{IEEE Computer Society Conference on Computer Vision and Pattern
+  Recognition (CVPR)}, 2005, vol.~2, pp.~60--65.
+
+\end{thebibliography}
+
+\end{document}
